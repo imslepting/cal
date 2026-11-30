@@ -1,0 +1,39 @@
+# Python environments & bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Numba JIT caches
+*.nbc
+*.nbi
+
+# Large raw astrophotography data & backups (exceeds GitHub 100 MB limit)
+backup.zip
+*.zip
+data/**/*.RAF
+data/**/*.raf
+data/**/*.fits
+data/**/*.fit
+data/**/*.fts
+data/**/*.xisf
+data/**/*.tif
+data/**/*.tiff
+
+# Large intermediate memmap / numpy caches & FITS outputs
+results/cache/*.dat
+results/cache/*.npy
+results/fits/*.fits
+results/fits/*.fit
+results/fits/*.fts
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

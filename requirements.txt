@@ -1,0 +1,25 @@
+# Exact locked environment exported from .venv (Python 3.12.16)
+# Install with: pip install -r requirements.txt
+astropy==8.0.3
+astropy-iers-data==0.2026.11.23.0.35.53
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+llvmlite==0.50.0
+matplotlib==3.11.2
+numba==0.68.1
+numpy==2.5.5
+opencv-python==5.1.0.95
+packaging==26.4
+pandas==3.1.1
+photutils==3.1.1
+pillow==13.0.0
+pyerfa==2.0.1.5
+pyparsing==3.3.3
+python-dateutil==4.0.0
+PyYAML==6.0.4
+rawpy==0.28.0
+scipy==1.18.1
+tabulate==0.10.0
+tzdata==2026.6
