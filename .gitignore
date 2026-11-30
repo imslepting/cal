@@ -24,6 +24,7 @@ data/**/*.fts
 data/**/*.xisf
 data/**/*.tif
 data/**/*.tiff
+data/**/*.txt
 
 # Large intermediate memmap / numpy caches & FITS outputs
 results/cache/*.dat
