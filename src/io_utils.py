@@ -17,7 +17,7 @@ from .config import CHUNK_ROWS
 
 
 def list_raf_files(directory: Path) -> list[Path]:
-    """Return sorted list of .RAF files in a directory."""
+    """取得指定目錄下依檔名排序的 .RAF 檔案清單；若找不到檔案則拋出 FileNotFoundError。"""
     files = sorted(
         [p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ".raf"]
     )
@@ -27,7 +27,7 @@ def list_raf_files(directory: Path) -> list[Path]:
 
 
 def read_raf_raw(path: Path | str, dtype=np.float32) -> np.ndarray:
-    """Read visible RGGB Bayer CFA array from a Fujifilm .RAF file."""
+    """從 Fujifilm .RAF 檔案讀取可見區域的 RGGB Bayer CFA 原始陣列並轉為指定型別。"""
     with rawpy.imread(str(path)) as raw:
         arr = raw.raw_image_visible.astype(dtype, copy=True)
     return arr
@@ -38,11 +38,10 @@ def chunked_median_raf(
     subtract_master: np.ndarray | None = None,
     chunk_rows: int = CHUNK_ROWS,
 ) -> np.ndarray:
-    """Compute pixel-wise temporal median of .RAF frames in row chunks to bound RAM.
+    """以分塊列的方式計算多張 .RAF 影格的逐像素時間中位數，以限制記憶體用量。
 
-    Note: Reads each frame once into a temporary float32 memmap or streams strips.
-    Because rawpy decompresses full frames, reading once into a disk-backed float32
-    memmap and computing median per row-strip avoids 18x full-frame RAM usage.
+    說明：由於 rawpy 每次會解壓整張影格，此處先將各張影格（可選扣除主基準圖）
+    寫入磁碟暫存的 float32 memmap，再依列區塊計算中位數，避免同時佔用多倍全圖 RAM。
     """
     n = len(paths)
     first = read_raf_raw(paths[0], dtype=np.float32)
@@ -77,10 +76,10 @@ def chunked_median_raf(
 
 @njit(parallel=True, fastmath=True, cache=True)
 def debayer_rggb_malvar(cfa: np.ndarray) -> np.ndarray:
-    """5x5 Malvar-He-Cutler gradient-corrected linear RGGB debayering in float32.
+    """以 float32 執行 5x5 Malvar-He-Cutler 梯度修正線性 RGGB 去馬賽克。
 
-    Operates directly in floating point so calibrated noise around zero is neither
-    quantized nor clipped. Assumes cfa[0,0]=R, cfa[0,1]=G, cfa[1,0]=G, cfa[1,1]=B.
+    直接在浮點數空間運算，使校正後接近零的雜訊不會被量化或截斷。
+    假設 Bayer 排列為 cfa[0,0]=R、cfa[0,1]=G、cfa[1,0]=G、cfa[1,1]=B。
     """
     h, w = cfa.shape
     rgb = np.empty((h, w, 3), dtype=np.float32)
@@ -195,7 +194,7 @@ def debayer_rggb_malvar(cfa: np.ndarray) -> np.ndarray:
 
 
 def write_fits(path: Path | str, data: np.ndarray, header_info: dict | None = None) -> None:
-    """Write 2D (H, W) or 3D RGB (H, W, 3) float32 array to standard FITS (C, H, W)."""
+    """將 2D (H, W) 或 3D RGB (H, W, 3) float32 陣列寫入標準 FITS 檔案 (C, H, W)。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     arr = np.asarray(data, dtype=np.float32)
@@ -210,7 +209,7 @@ def write_fits(path: Path | str, data: np.ndarray, header_info: dict | None = No
 
 
 def read_fits(path: Path | str) -> tuple[np.ndarray, fits.Header]:
-    """Read 2D or 3D FITS image and return (H, W) or (H, W, 3) float32 array."""
+    """讀取 2D 或 3D FITS 影像，並回傳 (H, W) 或 (H, W, 3) 的 float32 陣列與標頭。"""
     with fits.open(path, memmap=False) as hdul:
         data = hdul[0].data.astype(np.float32)
         header = hdul[0].header.copy()
@@ -224,12 +223,11 @@ GFX100S_DAYLIGHT_WB = np.array([1.900273 / 0.946000, 1.0, 1.371683 / 0.946000], 
 
 
 def get_zscale_limits(img: np.ndarray, contrast: float = 0.25) -> list[tuple[float, float]] | dict:
-    """Compute display stretch parameters.
+    """計算顯示用的影像拉伸參數。
 
-    For 2D grayscale images, returns [(vmin, vmax)] from ZScaleInterval.
-    For 3D RGB astro images, performs Background Neutralization + GFX100S Daylight WB
-    + Linked Luminance ZScale so sky background remains neutral dark gray and H-alpha
-    nebula retains natural crimson color without unlinked per-channel color casts.
+    對於 2D 灰階影像，回傳 ZScaleInterval 計算出的 [(vmin, vmax)]。
+    對於 3D RGB 天文影像，會執行背景中和、GFX100S 日光白平衡以及連動亮度 ZScale，
+    讓夜空背景保持中性深灰，並保留 H-alpha 星雲自然的深紅色調，避免各通道獨立拉伸造成色偏。
     """
     z = ZScaleInterval(contrast=contrast)
     if img.ndim == 2:
@@ -286,7 +284,7 @@ def apply_stretch(
     limits: Sequence[tuple[float, float]] | dict | None = None,
     asinh_a: float = 0.06,
 ) -> np.ndarray:
-    """Apply consistent linear-plus-gentle-asinh stretch to [0, 1] float32 for display."""
+    """將影像套用線性正規化與溫和的 asinh 非線性拉伸至 [0, 1] float32 以供顯示。"""
     arr = np.asarray(img, dtype=np.float32)
     if limits is None:
         limits = get_zscale_limits(arr)
@@ -327,7 +325,7 @@ def save_rgb_preview(
     title: str | None = None,
     rois: dict | None = None,
 ) -> None:
-    """Downsample and save an RGB/grayscale FITS/array as a stretched PNG preview."""
+    """將 RGB 或灰階影像降採樣並拉伸後儲存為 PNG 預覽圖，可選擇疊加標題與 ROI 框線。"""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if limits is None:

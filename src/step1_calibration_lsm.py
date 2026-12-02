@@ -40,7 +40,7 @@ from .metrics import (
 
 
 def build_or_load_masters(force: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute (or load cached) Master Bias, pure-thermal Master Dark, and normalized Master Flat."""
+    """計算（或從快取載入）Master Bias、純熱訊號 Master Dark 及正規化 Master Flat。"""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     mb_path = CACHE_DIR / "master_bias.npy"
     md_path = CACHE_DIR / "master_dark.npy"
@@ -80,7 +80,7 @@ def build_or_load_masters(force: bool = False) -> tuple[np.ndarray, np.ndarray, 
 
 
 def _sample_neighbor_median_8(arr: np.ndarray, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
-    """Compute median of the 8 surrounding same-color Bayer neighbors (±2 px) at (ys, xs)."""
+    """計算座標 (ys, xs) 周圍 8 個同色 Bayer 鄰近像素（距離 ±2 px）的中位數。"""
     nb = np.stack(
         [
             arr[ys - 2, xs],
@@ -100,10 +100,10 @@ def _sample_neighbor_median_8(arr: np.ndarray, ys: np.ndarray, xs: np.ndarray) -
 def select_hot_pixel_coords(
     master_dark: np.ndarray, min_residual_adu: float = HOT_PIXEL_MIN_RESIDUAL_ADU
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Identify true high-SNR hot pixels in Master Dark using local 8-neighbor residual.
+    """利用局部 8 鄰域殘差從 Master Dark 中篩選出高訊雜比的真實熱像素座標。
 
-    Filtering by Master Dark's own local high-frequency residual (>= min_residual_adu)
-    eliminates random read-noise tail pixels and prevents regression dilution in LSM.
+    以 Master Dark 自身的局部高頻殘差（>= min_residual_adu）進行過濾，
+    可排除隨機讀取雜訊尾端像素，並避免最小平方法 (LSM) 迴歸稀釋效應。
     """
     h, w = master_dark.shape
     interior = master_dark[2 : h - 2, 2 : w - 2]
@@ -123,9 +123,9 @@ def solve_dark_scale_lsm(
     hot_xs: np.ndarray,
     raw_light: np.ndarray,
 ) -> tuple[float, np.ndarray, np.ndarray]:
-    """Solve k = (D'^T L') / (D'^T D') via 2-stage Iterative Trimmed LSM without Y-truncation.
+    """透過兩階段迭代修剪最小平方法 (Iterative Trimmed LSM) 求解最佳暗場縮放係數 k = (D'^T L') / (D'^T D')。
 
-    Returns (k_opt, inlier_ys, inlier_xs).
+    回傳 (k_opt, inlier_ys, inlier_xs)。
     """
     nb_l = _sample_neighbor_median_8(light_bias_sub, hot_ys, hot_xs)
     sky_med = float(np.median(nb_l))
@@ -163,7 +163,7 @@ def solve_dark_scale_lsm(
 
 
 def _diagonal_profile(img: np.ndarray, n_pts: int = 200) -> tuple[np.ndarray, np.ndarray]:
-    """Sample smooth background along the main diagonal (using 64x64 local medians)."""
+    """沿影像主對角線取樣平滑背景剖面（使用 64x64 局部中位數）。"""
     lum = to_luminance(img)
     h, w = lum.shape
     half = 32
@@ -178,7 +178,7 @@ def _diagonal_profile(img: np.ndarray, n_pts: int = 200) -> tuple[np.ndarray, np
 
 
 def run_step1(force: bool = False) -> dict:
-    """Execute full Step 1 calibration, ablation comparisons, and figure generation."""
+    """執行 Step 1 完整校正流程、消融實驗比較以及診斷圖表生成。"""
     t_total_start = time.perf_counter()
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -275,7 +275,7 @@ def run_step1(force: bool = False) -> dict:
             hy, hx = int(s_ys[best_i]), int(s_xs[best_i])
 
             def _same_color_64(arr: np.ndarray) -> np.ndarray:
-                # 128x128 CFA slice sampled every 2px at (hy%2, hx%2) -> 64x64 single-color patch (no checkerboard)
+                """從 128x128 CFA 區塊中依 (hy%2, hx%2) 每隔 2 像素取樣，取得 64x64 同色子影像（無棋盤格紋）。"""
                 y_start = hy - 64
                 x_start = hx - 64
                 return arr[y_start : y_start + 128 : 2, x_start : x_start + 128 : 2].copy()
@@ -322,7 +322,7 @@ def run_step1(force: bool = False) -> dict:
 
 
 def _plot_step1_figures(frame_records: list[dict], plot_data: dict) -> None:
-    """Create Fig 1-1 (k sequence), Fig 1-2 (hot-pixel zoom), and Fig 1-3 (vignetting profile)."""
+    """繪製 Step 1 診斷圖表：Fig 1-1（k 序列）、Fig 1-2（熱像素局部放大）與 Fig 1-3（暗角校正剖面）。"""
     # Fig 1-1: k_i sequence (+ optional Siril k_i if siril_console_meta.json exists)
     names = [r["filename"].replace(".RAF", "") for r in frame_records]
     ks = [r["k_lsm"] for r in frame_records]

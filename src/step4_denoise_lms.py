@@ -34,7 +34,7 @@ from .metrics import (
 
 
 def lms_pure_python_bench(patch_2d: np.ndarray, eta: float = 1e-2) -> tuple[np.ndarray, float]:
-    """Pure Python nested-loop 2D-LMS on a small 2D patch for C++/Numba speed comparison."""
+    """在小型二維區塊上執行純 Python 巢狀迴圈 2D-LMS，用於與 Numba 進行執行速度比較。"""
     h, w = patch_2d.shape
     out = patch_2d.copy()
     wt = [0.125] * 8
@@ -77,7 +77,7 @@ def lms_pure_python_bench(patch_2d: np.ndarray, eta: float = 1e-2) -> tuple[np.n
 
 
 def _estimate_norm_noise(img2d: np.ndarray) -> float:
-    """Estimate normalized [0,1] pixel noise sigma via horizontal first-difference MAD."""
+    """透過水平一階差分 MAD 估計正規化 [0, 1] 影像的像素雜訊標準差 sigma。"""
     diffs = img2d[::4, 1::4] - img2d[::4, :-1:4]
     med = float(np.median(diffs))
     mad = float(np.median(np.abs(diffs - med))) * 1.4826 / np.sqrt(2.0)
@@ -93,7 +93,7 @@ def _lms_2d_trace_numba(
     gate_sigma: float,
     bin_size: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Run serpentine 2D-LMS / 2D-NLMS / Noise-Gated 2D-NLMS and record MSE & ||W|| trace."""
+    """執行蛇形掃描的 2D-LMS / 2D-NLMS / 雜訊閘控 2D-NLMS，並記錄分區均方誤差 (MSE) 與權重範數 ||W|| 軌跡。"""
     h, w = img2d.shape
     out = img2d.copy()
     wt = np.full(8, 0.125, dtype=np.float64)
@@ -205,7 +205,7 @@ def _lms_fullframe_strip_numba(
     gate_sigma: float,
     n_strips: int = 8,
 ) -> np.ndarray:
-    """Strip-parallel serpentine 2D-LMS / 2D-NLMS / Noise-Gated 2D-NLMS for 102MP."""
+    """針對 102MP 全圖進行水平分條平行化的蛇形掃描 2D-LMS / 2D-NLMS / 雜訊閘控 2D-NLMS 去噪。"""
     h, w = img2d.shape
     out = img2d.copy()
     strip_h = (h + n_strips - 1) // n_strips
@@ -277,7 +277,7 @@ def _lms_fullframe_strip_numba(
 def _norm_to_unit(
     arr: np.ndarray, scales: list[tuple[float, float]] | None = None
 ) -> tuple[np.ndarray, list[tuple[float, float]]]:
-    """Linearly map each channel into [0, 1] float32 using global or passed scales."""
+    """使用全域自動計算或傳入的縮放參數，將各通道線性映射至 [0, 1] float32。"""
     norm = np.empty_like(arr, dtype=np.float32)
     out_scales = []
     for c in range(arr.shape[2]):
@@ -294,6 +294,7 @@ def _norm_to_unit(
 
 
 def _denorm_from_unit(norm: np.ndarray, scales: list[tuple[float, float]]) -> np.ndarray:
+    """依各通道的 (lo, span) 參數將 [0, 1] 正規化陣列還原回原始 ADU 數值範圍。"""
     out = np.empty_like(norm, dtype=np.float32)
     for c, (lo, span) in enumerate(scales):
         out[:, :, c] = norm[:, :, c] * span + lo
@@ -308,7 +309,7 @@ def _eval_roi_lab(
     label: str,
     neb_sub_box: tuple[int, int, int, int] = (400, 900, 580, 980),
 ) -> dict:
-    """Evaluate NRR (on pure dark ROI_bg), FWHM bloat, EPI, and undershoot (on ROI_lms_lab)."""
+    """評估實驗 ROI 的雜訊抑制率 (NRR，於純暗背景 ROI_bg)、星點 FWHM 膨脹率、邊緣保留指數 (EPI) 與星點後下衝 (undershoot)。"""
     _, _, bg_ref_rms = clipped_bg_stats(to_luminance(ref_bg))
     _, _, bg_cand_rms = clipped_bg_stats(to_luminance(cand_bg))
     nrr_pct = (1.0 - bg_cand_rms / max(bg_ref_rms, 1e-8)) * 100.0
@@ -334,7 +335,7 @@ def _eval_roi_lab(
 
 
 def run_step4(force: bool = False) -> dict:
-    """Execute Step 4 ROI hyperparameter lab, 102MP NLMS/Gated-NLMS full-frame outputs, and plots."""
+    """執行 Step 4 ROI 超參數實驗室、102MP 全圖 NLMS / 雜訊閘控 NLMS 去噪輸出與診斷圖表生成。"""
     t_total_start = time.perf_counter()
     stack_npy_path = CACHE_DIR / "stacked_mle.npy"
     nlms_npy_path = CACHE_DIR / "denoised_nlms.npy"
@@ -368,6 +369,7 @@ def run_step4(force: bool = False) -> dict:
     roi_outputs = {"MLE Stack (No Denoise)": roi_ref}
 
     def _run_roi_pair(eta: float, use_nlms: bool, use_gate: bool):
+        """在 ROI_lms_lab 與 ROI_bg 兩個區域上成對執行指定參數的 2D 自適應濾波實驗。"""
         t0 = time.perf_counter()
         out_lab_n = np.empty_like(roi_norm)
         out_bg_n = np.empty_like(bg_norm)
@@ -564,7 +566,7 @@ def run_step4(force: bool = False) -> dict:
 
 
 def _rolling_median(arr: np.ndarray, win: int = 7) -> np.ndarray:
-    """Compute centered rolling median to expose underlying convergence floor over star spikes."""
+    """計算置中滑動中位數，用以濾除星點尖峰並呈現底層收斂趨勢。"""
     pad = win // 2
     padded = np.pad(arr, (pad, pad), mode="edge")
     return np.array([np.median(padded[i : i + win]) for i in range(len(arr))], dtype=np.float64)
@@ -577,7 +579,7 @@ def _plot_step4_figures(
     matched_gauss_sig: float,
     tag_gnlms: str = "Noise-Gated 2D-NLMS",
 ) -> None:
-    """Create Fig 4-1 (MSE & ||W|| curves), Fig 4-2 (NRR vs dFWHM), Fig 4-3 (1D profile & zoom)."""
+    """繪製 Step 4 診斷圖表：Fig 4-1（MSE 與 ||W|| 學習曲線）、Fig 4-2（NRR 與 dFWHM 權衡）與 Fig 4-3（一維剖面與局部放大比較）。"""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 5.0), dpi=150)
     for label, tr in learning_traces.items():
         mse_raw = np.maximum(tr["mse"], 1e-12)

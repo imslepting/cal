@@ -15,7 +15,7 @@ from .config import ROIS
 
 
 def to_luminance(img: np.ndarray) -> np.ndarray:
-    """Convert (H, W, 3) RGB float32 image to Rec.709 luminance (H, W)."""
+    """將 (H, W, 3) 的 RGB float32 影像轉換為 Rec.709 亮度影像 (H, W)。"""
     if img.ndim == 2:
         return img
     return (
@@ -24,12 +24,13 @@ def to_luminance(img: np.ndarray) -> np.ndarray:
 
 
 def extract_roi(img: np.ndarray, roi: tuple[int, int, int, int]) -> np.ndarray:
+    """依照 (y0, y1, x0, x1) 座標裁切並回傳感興趣區域 (ROI) 子影像。"""
     y0, y1, x0, x1 = roi
     return img[y0:y1, x0:x1]
 
 
 def clipped_bg_stats(patch: np.ndarray, sigma: float = 3.0) -> tuple[float, float, float]:
-    """Return (mean, median, std) after iterative sigma-clipping (excludes field stars)."""
+    """經由迭代 Sigma-Clipping 排除場內恆星後，回傳背景的 (平均值, 中位數, 標準差)。"""
     mean, median, std = astropy_sigma_clipped(patch, sigma=sigma, maxiters=5)
     mad = float(np.median(np.abs(patch - median))) * 1.4826
     return float(mean), float(median), float(std if std > 0 else mad)
@@ -38,7 +39,7 @@ def clipped_bg_stats(patch: np.ndarray, sigma: float = 3.0) -> tuple[float, floa
 def compute_background_rms(
     img: np.ndarray, roi_bg: tuple[int, int, int, int] = ROIS["ROI_bg"]
 ) -> dict[str, float]:
-    """Measure background mean and RMS in ROI_bg per channel and luminance."""
+    """量測背景區域 ROI_bg 各通道與亮度的背景均值、中位數及均方根雜訊 (RMS)。"""
     patch = extract_roi(img, roi_bg)
     res: dict[str, float] = {}
     if patch.ndim == 2:
@@ -65,7 +66,7 @@ def compute_background_rms(
 def compute_vignetting_nonuniformity(
     img: np.ndarray, box_size: int = 1024, margin: int = 200
 ) -> dict[str, float]:
-    """Measure center-to-corner background flatness error (%)."""
+    """量測影像中心與四個角落的背景平坦度差異，計算暗角不均勻度百分比 (%)。"""
     lum = to_luminance(img)
     h, w = lum.shape
     cy0, cy1 = h // 2 - box_size // 2, h // 2 + box_size // 2
@@ -97,7 +98,7 @@ def compute_hotpixel_metrics(
     hot_coords: tuple[np.ndarray, np.ndarray],
     roi_bg: tuple[int, int, int, int] = ROIS["ROI_bg"],
 ) -> dict[str, float]:
-    """Evaluate hot-pixel residual RMSE and outlier counts on a calibrated CFA image."""
+    """評估已校正 CFA 影像上的熱像素殘差均方根誤差 (RMSE) 與背景離群點數量。"""
     ys, xs = hot_coords
     h, w = cal_cfa.shape
     # Sample up to 50,000 hot pixels away from borders for speed
@@ -138,7 +139,7 @@ def compute_hotpixel_metrics(
 
 
 def _fit_2d_gaussian(cutout: np.ndarray) -> tuple[float, float, float] | None:
-    """Fit rotated 2D elliptical Gaussian to a star cutout; return (fwhm_avg, ecc, r2)."""
+    """對星點裁切區塊擬合可旋轉的二維橢圓高斯分佈，回傳 (平均 FWHM, 離心率, R^2)。"""
     ch, cw = cutout.shape
     yy, xx = np.mgrid[0:ch, 0:cw]
     bg0 = float(np.percentile(cutout, 15))
@@ -153,6 +154,7 @@ def _fit_2d_gaussian(cutout: np.ndarray) -> tuple[float, float, float] | None:
     data = cutout.ravel().astype(np.float64)
 
     def resid(p):
+        """計算二維橢圓高斯模型與實際星點像素值之間的殘差向量。"""
         amp, x0, y0, sx, sy, theta, bg = p
         dx = xx - x0
         dy = yy - y0
@@ -182,7 +184,7 @@ def detect_and_measure_stars(
     sat_limit: float | None = None,
     box_radius: int = 9,
 ) -> dict[str, float]:
-    """Detect unsaturated stars in roi_box and compute median/mean FWHM and eccentricity."""
+    """在指定區域內偵測未飽和恆星，並計算半高全寬 (FWHM) 與離心率的中位數及平均值。"""
     lum = to_luminance(img)
     patch = extract_roi(lum, roi_box)
     _, med, std = clipped_bg_stats(patch)
@@ -259,7 +261,7 @@ def detect_and_measure_stars(
 
 
 def compute_corner_star_metrics(img: np.ndarray, max_per_corner: int = 8) -> dict[str, float]:
-    """Measure average FWHM and eccentricity across all 4 image corners."""
+    """量測影像四個角落區域恆星的平均 FWHM 與離心率。"""
     fwhms, eccs = [], []
     total_stars = 0
     for box in ROIS["ROI_stars_corners"].values():
@@ -282,7 +284,7 @@ def compute_extended_nebula_snr(
     roi_nebula: tuple[int, int, int, int] = ROIS["ROI_nebula"],
     roi_bg: tuple[int, int, int, int] = ROIS["ROI_bg"],
 ) -> dict[str, float]:
-    """Compute extended nebula SNR and CNR (Cygnus Wall vs Gulf of Mexico LDN 935)."""
+    """計算延伸星雲區域（天鵝座牆）相對於暗背景（墨西哥灣 LDN 935）的訊雜比 (SNR) 與對比雜訊比 (CNR)。"""
     neb_patch = extract_roi(img, roi_nebula)
     bg_patch = extract_roi(img, roi_bg)
 
@@ -314,7 +316,7 @@ def compute_edge_preservation_index(
     reference: np.ndarray,
     roi: tuple[int, int, int, int] = ROIS["ROI_nebula"],
 ) -> float:
-    """Sobel gradient magnitude correlation between denoised and reference image in ROI."""
+    """計算去噪影像與參考影像在 ROI 內 Sobel 梯度幅值的相關係數（邊緣保留指數 EPI）。"""
     d_lum = to_luminance(extract_roi(denoised, roi))
     r_lum = to_luminance(extract_roi(reference, roi))
 
@@ -339,12 +341,10 @@ def compute_post_star_undershoot(
     ref_roi: np.ndarray,
     n_stars: int = 8,
 ) -> dict[str, float]:
-    """Check serpentine-aware downstream pixels after bright stars for asymmetric dark streaking.
+    """檢查亮星在蛇形掃描下游處是否出現非對稱的暗條紋下衝 (undershoot) 現象。
 
-    Even rows scan left-to-right (downstream = +4..+16 px), odd rows scan right-to-left
-    (downstream = -16..-4 px). Compares median downstream residual minus median upstream
-    residual so symmetric low-pass filters (e.g. Gaussian) are not penalized for smoothing
-    random positive noise spikes.
+    偶數列為由左至右掃描（下游為 +4..+16 px），奇數列為由右至左掃描（下游為 -16..-4 px）。
+    透過比較下游最小殘差與上游中位數殘差的差值，避免將對稱低通濾波器平滑隨機正雜訊的行為誤判為下衝。
     """
     d_lum = to_luminance(denoised_roi)
     r_lum = to_luminance(ref_roi)
@@ -393,7 +393,7 @@ def evaluate_stage_image(
     runtime_s: float = 0.0,
     reference_for_epi: np.ndarray | None = None,
 ) -> dict[str, float | str]:
-    """Compute standardized metrics dictionary for Table A / Table B reporting."""
+    """計算標準化影像評估指標字典，用於產生 Table A / Table B 報告。"""
     bg = compute_background_rms(img)
     vig = compute_vignetting_nonuniformity(img)
     neb = compute_extended_nebula_snr(img)

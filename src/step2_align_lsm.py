@@ -30,9 +30,9 @@ def detect_stars_grid(
     grid_div: int = ALIGN_GRID_DIV,
     per_tile: int = 35,
 ) -> np.ndarray:
-    """Detect bright, unsaturated stars distributed across a grid_div x grid_div mesh.
+    """在 grid_div x grid_div 分割網格中均勻偵測明亮且未飽和的恆星。
 
-    Returns array of shape (K, 3) with columns [x, y, flux], sorted descending by flux.
+    回傳形狀為 (K, 3) 的陣列，欄位依序為 [x, y, flux]，並依通量 (flux) 由大到小排序。
     """
     green = np.array(rgb[:, :, 1], dtype=np.float32)
     h, w = green.shape
@@ -105,7 +105,7 @@ def detect_stars_grid(
 
 
 def _triangle_invariants(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute similarity-invariant triangle descriptors (d_mid/d_max, d_min/d_max) + perimeters."""
+    """計算點集合構成三角形的相似不變特徵 (d_mid/d_max, d_min/d_max)、頂點索引組與周長。"""
     n = len(pts)
     feats, triplets, perims = [], [], []
     for i, j, k in itertools.combinations(range(n), 3):
@@ -131,7 +131,7 @@ def _triangle_invariants(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nd
 def _solve_affine_normal_eq(
     src_pts: np.ndarray, dst_pts: np.ndarray
 ) -> tuple[np.ndarray, float, float]:
-    """Hand-written LSM solver for 6-parameter 2D affine matrix via Normal Equations."""
+    """透過正規方程 (Normal Equations) 手寫最小平方法求解 6 參數二維仿射變換矩陣，並回傳正規化前後的條件數。"""
     m = len(src_pts)
     cx, cy = IMG_W * 0.5, IMG_H * 0.5
     scale = max(IMG_W, IMG_H) * 0.5
@@ -187,13 +187,14 @@ def _solve_affine_normal_eq(
 
 
 def _apply_affine_pts(m_2x3: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """將 2x3 仿射變換矩陣套用至二維座標點集。"""
     ones = np.ones((len(pts), 1), dtype=np.float64)
     hom = np.hstack([pts, ones])
     return hom @ m_2x3.T
 
 
 def _estimate_coarse_shift_image(src_rgb: np.ndarray, ref_green_ds: np.ndarray) -> np.ndarray:
-    """Fast 16x downsampled green-channel phase correlation for coarse translation."""
+    """利用 16 倍降採樣的綠通道相位相關 (Phase Correlation) 快速估計粗略平移矩陣。"""
     gi = np.array(src_rgb[::16, ::16, 1], dtype=np.float32)
     gi = (gi - np.median(gi)) / max(float(np.std(gi)), 1e-6)
     (dx, dy), _ = cv2.phaseCorrelate(gi, ref_green_ds)
@@ -203,7 +204,7 @@ def _estimate_coarse_shift_image(src_rgb: np.ndarray, ref_green_ds: np.ndarray) 
 def _find_initial_affine_triangle(
     src_stars: np.ndarray, ref_stars: np.ndarray, top_n: int = 40
 ) -> np.ndarray:
-    """Backup coarse affine transform via triangle similarity matching."""
+    """透過三角形相似性比對求解備用的粗略仿射變換矩陣。"""
     s_pts = src_stars[:top_n, :2]
     r_pts = ref_stars[:top_n, :2]
     f_src, t_src, p_src = _triangle_invariants(s_pts)
@@ -250,7 +251,7 @@ def _find_initial_affine_triangle(
 def _mutual_kdtree_match(
     src_pts: np.ndarray, ref_pts: np.ndarray, ref_tree: KDTree, m_curr: np.ndarray, max_dist: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Project src_pts via m_curr and return 1-to-1 matched pairs within max_dist."""
+    """以目前矩陣 m_curr 投影來源星點，並透過 KDTree 回傳距離 max_dist 內的一對一配對星點。"""
     proj = _apply_affine_pts(m_curr, src_pts)
     dists, r_idxs = ref_tree.query(proj, distance_upper_bound=max_dist)
     valid = np.isfinite(dists)
@@ -272,7 +273,7 @@ def align_star_sets_lsm(
     ref_stars: np.ndarray,
     m_coarse: np.ndarray | None = None,
 ) -> dict:
-    """Match stars via coarse shift + iterative KDTree, then solve Trimmed LSM."""
+    """結合粗位移估計與迭代 KDTree 星點配對，再以修剪最小平方法 (Trimmed LSM) 求解精確仿射對齊。"""
     ref_pts = ref_stars[:, :2]
     src_pts = src_stars[:, :2]
     ref_tree = KDTree(ref_pts)
@@ -349,7 +350,7 @@ def _warp_roi_stack(
     matrices: list[np.ndarray],
     roi_box: tuple[int, int, int, int],
 ) -> np.ndarray:
-    """Mean-stack a specific ROI across all frames after applying local warp."""
+    """對所有影格套用局部仿射變換後，將指定 ROI 區域進行均值疊加。"""
     y0, y1, x0, x1 = roi_box
     rh, rw = y1 - y0, x1 - x0
     acc = np.zeros((rh, rw, 3), dtype=np.float64)
@@ -373,7 +374,7 @@ def _warp_roi_stack(
 
 
 def run_step2(force: bool = False) -> dict:
-    """Execute full Step 2 star alignment, ablation comparison, and figure generation."""
+    """執行 Step 2 完整星點對齊流程、消融實驗比較以及診斷圖表生成。"""
     t_total_start = time.perf_counter()
     cal_mm_path = CACHE_DIR / "calibrated_lights.dat"
     step1_meta_path = CACHE_DIR / "step1_meta.json"
@@ -525,7 +526,7 @@ def _plot_step2_figures(
     quiver_samples: dict,
     corner_crops: dict,
 ) -> None:
-    """Create Fig 2-1 (drift & rotation), Fig 2-2 (residual quiver), Fig 2-3 (corner zoom)."""
+    """繪製 Step 2 診斷圖表：Fig 2-1（漂移與旋轉軌跡）、Fig 2-2（殘差向量場）與 Fig 2-3（邊角星點對齊比較）。"""
     names = [r["filename"].replace(".RAF", "") for r in frame_records]
     dxs = [r["shift_x"] for r in frame_records]
     dys = [r["shift_y"] for r in frame_records]

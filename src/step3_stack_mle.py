@@ -40,18 +40,22 @@ def _stack_chunk_channel_numba(
     weights: np.ndarray,
     sig_low: float,
     sig_high: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Process one (N, H_c, W) single-channel chunk into 4 stack variants.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+    """將單一通道的 (N, H_c, W) 分塊影像同時計算為 6 種疊加變體。
 
-    Applies additive sky-pedestal + multiplicative flux-scale normalization:
+    先套用加法天光背景基底校正與乘法通量縮放正規化：
         v = (raw_v - bg_meds[i]) * scales[i] + ref_med
-    so all frames share identical expected astronomical signal mu before MLE weighting.
+    使所有影格在進行 MLE 加權前具有相同的預期天文訊號平均值 mu。
 
-    Returns (median_img, mean_img, mle_noclip_img, mle_clip_img, n_clipped).
+    回傳:
+        (直接等權原始平均影像, 中位數影像, 正規化等權平均影像,
+         正規化等權+3-sigma截斷影像, 無截斷MLE影像, 3-sigma截斷MLE影像, 被截斷像素總數)。
     """
     n, hc, w = chunk.shape
+    out_raw_mean = np.empty((hc, w), dtype=np.float32)
     out_med = np.empty((hc, w), dtype=np.float32)
     out_mean = np.empty((hc, w), dtype=np.float32)
+    out_mean_c = np.empty((hc, w), dtype=np.float32)
     out_mle_nc = np.empty((hc, w), dtype=np.float32)
     out_mle_c = np.empty((hc, w), dtype=np.float32)
     total_clipped = 0
@@ -62,6 +66,7 @@ def _stack_chunk_channel_numba(
         row_clipped = 0
         for x in range(w):
             valid_cnt = 0
+            sum_unnorm = 0.0
             sum_raw = 0.0
             sum_w_nc = 0.0
             sum_val_w_nc = 0.0
@@ -71,6 +76,7 @@ def _stack_chunk_channel_numba(
                 # Exact 0.0 comes from warpAffine border padding; skip if exact 0.0
                 if raw_v == 0.0:
                     continue
+                sum_unnorm += raw_v
                 v = (raw_v - bg_meds[i]) * scales[i] + ref_med
                 buf[valid_cnt] = v
                 valid_cnt += 1
@@ -80,12 +86,15 @@ def _stack_chunk_channel_numba(
                 sum_val_w_nc += wi * v
 
             if valid_cnt == 0:
+                out_raw_mean[y, x] = 0.0
                 out_med[y, x] = 0.0
                 out_mean[y, x] = 0.0
+                out_mean_c[y, x] = 0.0
                 out_mle_nc[y, x] = 0.0
                 out_mle_c[y, x] = 0.0
                 continue
 
+            out_raw_mean[y, x] = sum_unnorm / valid_cnt
             out_mean[y, x] = sum_raw / valid_cnt
             out_mle_nc[y, x] = sum_val_w_nc / max(sum_w_nc, 1e-12)
 
@@ -105,6 +114,7 @@ def _stack_chunk_channel_numba(
             out_med[y, x] = med
 
             if valid_cnt < 4:
+                out_mean_c[y, x] = out_mean[y, x]
                 out_mle_c[y, x] = out_mle_nc[y, x]
                 continue
 
@@ -126,9 +136,10 @@ def _stack_chunk_channel_numba(
             if sig_t < 1e-4:
                 sig_t = 1e-4
 
-            # 3-sigma temporal outlier clipping + MLE weighted average
+            # 3-sigma temporal outlier clipping + equal-weight & MLE weighted average
             lo = med - sig_low * sig_t
             hi = med + sig_high * sig_t
+            sum_val_eq_c = 0.0
             sum_w_c = 0.0
             sum_val_w_c = 0.0
             kept = 0
@@ -138,6 +149,7 @@ def _stack_chunk_channel_numba(
                     continue
                 v = (raw_v - bg_meds[i]) * scales[i] + ref_med
                 if lo <= v <= hi:
+                    sum_val_eq_c += v
                     wi = weights[i]
                     sum_w_c += wi
                     sum_val_w_c += wi * v
@@ -146,16 +158,18 @@ def _stack_chunk_channel_numba(
                     row_clipped += 1
 
             if kept > 0 and sum_w_c > 0.0:
+                out_mean_c[y, x] = sum_val_eq_c / kept
                 out_mle_c[y, x] = sum_val_w_c / sum_w_c
             else:
+                out_mean_c[y, x] = med
                 out_mle_c[y, x] = med
 
         total_clipped += row_clipped
-    return out_med, out_mean, out_mle_nc, out_mle_c, total_clipped
+    return out_raw_mean, out_med, out_mean, out_mean_c, out_mle_nc, out_mle_c, total_clipped
 
 
 def run_step3(force: bool = False) -> dict:
-    """Execute Step 3 MAD noise estimation, MLE stacking, ablations, and figures."""
+    """執行 Step 3 MAD 雜訊估計、MLE 加權疊加、消融實驗比較以及診斷圖表生成。"""
     t_total_start = time.perf_counter()
     aln_mm_path = CACHE_DIR / "aligned_lights.dat"
     step2_meta_path = CACHE_DIR / "step2_meta.json"
@@ -213,11 +227,13 @@ def run_step3(force: bool = False) -> dict:
             f"w_norm=({norm_weights[i,0]:.4f},{norm_weights[i,1]:.4f},{norm_weights[i,2]:.4f})"
         )
 
-    # 2. Streamed chunked stacking for all 4 ablation variants
-    print("[Step 3] Streaming 102MP RGB chunks for Median / Mean / MLE (no-clip) / MLE (3-sigma)...")
+    # 2. Streamed chunked stacking for all 6 ablation variants
+    print("[Step 3] Streaming 102MP RGB chunks for Raw Mean / Median / Simple Mean / Equal+3-sigma / MLE (no-clip) / MLE (3-sigma)...")
     t_stk0 = time.perf_counter()
+    stack_raw_mean = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
     stack_med = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
     stack_mean = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
+    stack_mean_c = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
     stack_mle_nc = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
     stack_mle_c = np.empty((IMG_H, IMG_W, 3), dtype=np.float32)
 
@@ -226,7 +242,7 @@ def run_step3(force: bool = False) -> dict:
         y1 = min(y0 + STACK_CHUNK_ROWS, IMG_H)
         for c in range(3):
             chunk_c = np.ascontiguousarray(mm_aln[:, y0:y1, :, c])
-            m_out, mn_out, nc_out, cl_out, n_clp = _stack_chunk_channel_numba(
+            rm_out, m_out, mn_out, mnc_out, nc_out, cl_out, n_clp = _stack_chunk_channel_numba(
                 chunk_c,
                 bg_meds_f32[:, c],
                 float(bg_meds_f32[0, c]),
@@ -235,8 +251,10 @@ def run_step3(force: bool = False) -> dict:
                 STACK_SIGMA_LOW,
                 STACK_SIGMA_HIGH,
             )
+            stack_raw_mean[y0:y1, :, c] = rm_out
             stack_med[y0:y1, :, c] = m_out
             stack_mean[y0:y1, :, c] = mn_out
+            stack_mean_c[y0:y1, :, c] = mnc_out
             stack_mle_nc[y0:y1, :, c] = nc_out
             stack_mle_c[y0:y1, :, c] = cl_out
             total_clipped += n_clp
@@ -255,14 +273,16 @@ def run_step3(force: bool = False) -> dict:
         title="Step 3: 16-Frame MLE + 3-Sigma Clipped Stack (NGC 7000 102MP)",
     )
 
-    # 3. Progressive n=1..16 SNR growth curve on ROI_bg and ROI_nebula (with same flux normalization)
+    # 3. Progressive n=1..16 SNR growth curve on ROI_bg and ROI_nebula (MLE vs Equal-Weight)
+    bg_raw_frames = mm_aln[:, y0_b:y1_b, x0_b:x1_b, :].astype(np.float32)
+    neb_raw_frames = mm_aln[:, y0_n:y1_n, x0_n:x1_n, :].astype(np.float32)
     bg_frames = (
-        (mm_aln[:, y0_b:y1_b, x0_b:x1_b, :].astype(np.float32) - bg_meds_f32[:, None, None, :])
+        (bg_raw_frames - bg_meds_f32[:, None, None, :])
         * flux_scales_f32[:, None, None, :]
         + bg_meds_f32[0:1, None, None, :]
     )
     neb_frames = (
-        (mm_aln[:, y0_n:y1_n, x0_n:x1_n, :].astype(np.float32) - bg_meds_f32[:, None, None, :])
+        (neb_raw_frames - bg_meds_f32[:, None, None, :])
         * flux_scales_f32[:, None, None, :]
         + bg_meds_f32[0:1, None, None, :]
     )
@@ -275,58 +295,87 @@ def run_step3(force: bool = False) -> dict:
         bg_mix = np.sum(bg_frames[:n_sub] * w_sub[:, None, None, :], axis=0)
         neb_mix = np.sum(neb_frames[:n_sub] * w_sub[:, None, None, :], axis=0)
 
+        bg_eq_mix = np.mean(bg_frames[:n_sub], axis=0)
+        neb_eq_mix = np.mean(neb_frames[:n_sub], axis=0)
+
+        bg_raw_mix = np.mean(bg_raw_frames[:n_sub], axis=0)
+        neb_raw_mix = np.mean(neb_raw_frames[:n_sub], axis=0)
+
         _, neb_r, _ = clipped_bg_stats(neb_mix[:, :, 0])
         _, bg_r, std_r = clipped_bg_stats(bg_mix[:, :, 0])
         _, neb_l, _ = clipped_bg_stats(to_luminance(neb_mix))
         _, bg_l, std_l = clipped_bg_stats(to_luminance(bg_mix))
+
+        _, eq_neb_r, _ = clipped_bg_stats(neb_eq_mix[:, :, 0])
+        _, eq_bg_r, eq_std_r = clipped_bg_stats(bg_eq_mix[:, :, 0])
+        _, eq_neb_l, _ = clipped_bg_stats(to_luminance(neb_eq_mix))
+        _, eq_bg_l, eq_std_l = clipped_bg_stats(to_luminance(bg_eq_mix))
+
+        _, raw_neb_r, _ = clipped_bg_stats(neb_raw_mix[:, :, 0])
+        _, raw_bg_r, raw_std_r = clipped_bg_stats(bg_raw_mix[:, :, 0])
+        _, raw_neb_l, _ = clipped_bg_stats(to_luminance(neb_raw_mix))
+        _, raw_bg_l, raw_std_l = clipped_bg_stats(to_luminance(bg_raw_mix))
+
         snr_curve.append(
             {
                 "n": n_sub,
                 "snr_R": round(float((neb_r - bg_r) / max(std_r, 1e-8)), 3),
                 "snr_L": round(float((neb_l - bg_l) / max(std_l, 1e-8)), 3),
                 "bg_rms_L": round(float(std_l), 3),
+                "eq_norm_snr_R": round(float((eq_neb_r - eq_bg_r) / max(eq_std_r, 1e-8)), 3),
+                "eq_norm_snr_L": round(float((eq_neb_l - eq_bg_l) / max(eq_std_l, 1e-8)), 3),
+                "eq_norm_bg_rms_L": round(float(eq_std_l), 3),
+                "eq_raw_snr_R": round(float((raw_neb_r - raw_bg_r) / max(raw_std_r, 1e-8)), 3),
+                "eq_raw_snr_L": round(float((raw_neb_l - raw_bg_l) / max(raw_std_l, 1e-8)), 3),
+                "eq_raw_bg_rms_L": round(float(raw_std_l), 3),
             }
         )
 
     # 4. Evaluate all Step 3 ablations
-    print("[Step 3] Evaluating ablation metrics (Median vs Simple Mean vs MLE)...")
-    ablation_metrics = [
-        evaluate_stage_image(single_cal_0, "Single Calibrated Frame (DSCF1202)", 0.0),
-        evaluate_stage_image(stack_med, "Median Stack (16 frames)", stack_dt),
-        evaluate_stage_image(stack_mean, "Unweighted Simple Mean Stack (16 frames)", stack_dt),
-        evaluate_stage_image(stack_mle_nc, "MLE Weighted Stack (No Clipping)", stack_dt),
-        evaluate_stage_image(stack_mle_c, "Step 3: MLE + 3-Sigma Clipping", est_dt + stack_dt),
-    ]
+    print("[Step 3] Evaluating ablation metrics (Direct Equal-Weight vs Median vs Simple Mean vs Equal+3s vs MLE)...")
+    m_single = evaluate_stage_image(single_cal_0, "Single Calibrated Frame (DSCF1202)", 0.0)
+    m_raw_eq = evaluate_stage_image(stack_raw_mean, "Direct Equal-Weight Raw Mean (No Norm / No MLE)", stack_dt)
+    m_med = evaluate_stage_image(stack_med, "Median Stack (16 frames)", stack_dt)
+    m_eq_nc = evaluate_stage_image(stack_mean, "Unweighted Simple Mean Stack (16 frames)", stack_dt)
+    m_eq_c = evaluate_stage_image(stack_mean_c, "Equal-Weight Mean + 3-Sigma Clipping (No MLE)", est_dt + stack_dt)
+    m_mle_nc = evaluate_stage_image(stack_mle_nc, "MLE Weighted Stack (No Clipping)", stack_dt)
+    m_mle_c = evaluate_stage_image(stack_mle_c, "Step 3: MLE + 3-Sigma Clipping", est_dt + stack_dt)
+    ablation_metrics = [m_single, m_raw_eq, m_med, m_eq_nc, m_eq_c, m_mle_nc, m_mle_c]
 
     # Theoretical MLE stacked noise vs observed ROI_bg noise per channel
     theoretical_vs_observed_noise = {}
     for idx_c, ch in enumerate(["R", "G", "B"]):
         pred_mle = float(np.sum(1.0 / (eff_sigmas[:, idx_c] ** 2)) ** -0.5)
-        obs_nc = float(ablation_metrics[3][f"bg_rms_{ch}"])
-        obs_c = float(ablation_metrics[4][f"bg_rms_{ch}"])
+        obs_nc = float(m_mle_nc[f"bg_rms_{ch}"])
+        obs_c = float(m_mle_c[f"bg_rms_{ch}"])
         theoretical_vs_observed_noise[ch] = {
             "sigma_mle_pred": round(pred_mle, 3),
+            "sigma_obs_equal_raw": round(float(m_raw_eq[f"bg_rms_{ch}"]), 3),
+            "sigma_obs_equal_noclip": round(float(m_eq_nc[f"bg_rms_{ch}"]), 3),
+            "sigma_obs_equal_clip": round(float(m_eq_c[f"bg_rms_{ch}"]), 3),
             "sigma_obs_mle_noclip": round(obs_nc, 3),
             "sigma_obs_mle_clip": round(obs_c, 3),
             "ratio_obs_to_pred_noclip": round(obs_nc / max(pred_mle, 1e-8), 4),
             "ratio_obs_to_pred_clip": round(obs_c / max(pred_mle, 1e-8), 4),
         }
 
-    single_bg_rms = ablation_metrics[0]["bg_rms_L"]
-    mle_bg_rms = ablation_metrics[4]["bg_rms_L"]
+    single_bg_rms = m_single["bg_rms_L"]
+    mle_bg_rms = m_mle_c["bg_rms_L"]
     dr_gain_db = float(20.0 * np.log10(max(single_bg_rms, 1e-8) / max(mle_bg_rms, 1e-8)))
-    snr_gain_factor = float(ablation_metrics[4]["snr_nebula_R"] / max(ablation_metrics[0]["snr_nebula_R"], 1e-8))
+    snr_gain_factor = float(m_mle_c["snr_nebula_R"] / max(m_single["snr_nebula_R"], 1e-8))
 
     # Plot Step 3 Figures
     cygnus_crops = {
         "Single Calibrated": extract_roi(single_cal_0, ROIS["ROI_nebula"]),
+        "Direct Equal-Weight": extract_roi(stack_raw_mean, ROIS["ROI_nebula"]),
         "Median Stack": extract_roi(stack_med, ROIS["ROI_nebula"]),
-        "Simple Mean": extract_roi(stack_mean, ROIS["ROI_nebula"]),
+        "Simple Mean (Norm)": extract_roi(stack_mean, ROIS["ROI_nebula"]),
+        "Equal-Weight + 3σ": extract_roi(stack_mean_c, ROIS["ROI_nebula"]),
         "MLE + 3σ Stack": extract_roi(stack_mle_c, ROIS["ROI_nebula"]),
     }
     _plot_step3_figures(filenames, eff_sigmas, norm_weights, snr_curve, cygnus_crops)
 
-    del stack_med, stack_mean, stack_mle_nc, stack_mle_c, single_cal_0
+    del stack_raw_mean, stack_med, stack_mean, stack_mean_c, stack_mle_nc, stack_mle_c, single_cal_0
     total_dt = time.perf_counter() - t_total_start
 
     frame_records = []
@@ -377,7 +426,7 @@ def _plot_step3_figures(
     snr_curve: list[dict],
     cygnus_crops: dict,
 ) -> None:
-    """Create Fig 3-1 (MAD noise & MLE weights), Fig 3-2 (SNR growth), Fig 3-3 (Cygnus Wall)."""
+    """繪製 Step 3 診斷圖表：Fig 3-1（MAD 雜訊與 MLE 權重）、Fig 3-2（SNR 成長曲線）與 Fig 3-3（天鵝座牆疊加比較）。"""
     short_names = [f.replace(".RAF", "") for f in filenames]
     x = np.arange(len(short_names))
 
@@ -405,34 +454,44 @@ def _plot_step3_figures(
     fig.savefig(FIGURES_DIR / "fig3_1_mle_weights.png")
     plt.close(fig)
 
-    # Fig 3-2: SNR Growth Curve vs sqrt(n)
+    # Fig 3-2: SNR Growth Curve vs sqrt(n) (MLE vs Equal-Weight)
     ns = np.array([r["n"] for r in snr_curve], dtype=np.float64)
     snr_r = np.array([r["snr_R"] for r in snr_curve], dtype=np.float64)
     snr_l = np.array([r["snr_L"] for r in snr_curve], dtype=np.float64)
+    eq_raw_r = np.array([r.get("eq_raw_snr_R", r["snr_R"]) for r in snr_curve], dtype=np.float64)
+    eq_raw_l = np.array([r.get("eq_raw_snr_L", r["snr_L"]) for r in snr_curve], dtype=np.float64)
     theory_r = snr_r[0] * np.sqrt(ns)
     theory_l = snr_l[0] * np.sqrt(ns)
 
     fig, ax = plt.subplots(figsize=(8.5, 5), dpi=150)
     ax.plot(ns, snr_r, "o-", color="#d62728", linewidth=2, label="Measured MLE SNR (R / H$\\alpha$)")
+    ax.plot(ns, eq_raw_r, "^:", color="#ff7f0e", linewidth=1.8, label="Direct Equal-Weight SNR (No MLE, R)")
     ax.plot(ns, theory_r, "--", color="#d62728", alpha=0.6, label="Theoretical $\\sqrt{N}$ (R)")
     ax.plot(ns, snr_l, "s-", color="#1f77b4", linewidth=2, label="Measured MLE SNR (Luminance)")
+    ax.plot(ns, eq_raw_l, "v:", color="#17becf", linewidth=1.8, label="Direct Equal-Weight SNR (No MLE, L)")
     ax.plot(ns, theory_l, "--", color="#1f77b4", alpha=0.6, label="Theoretical $\\sqrt{N}$ (Luminance)")
     ax.set_xlabel("Number of Stacked Frames $N$")
     ax.set_ylabel("Cygnus Wall Extended Nebula SNR")
-    ax.set_title("Step 3: Extended Nebula SNR Scaling vs. Theoretical $\\sqrt{N}$ Law")
+    ax.set_title("Step 3: Extended Nebula SNR Scaling (MLE vs. Equal-Weight vs. $\\sqrt{N}$)")
     ax.set_xticks(ns)
     ax.grid(alpha=0.3)
-    ax.legend()
+    ax.legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(FIGURES_DIR / "fig3_2_snr_growth_curve.png")
     plt.close(fig)
 
     # Fig 3-3: Cygnus Wall 512x512 Stacking Ablation
     ref_lim = get_zscale_limits(cygnus_crops["MLE + 3σ Stack"])
-    fig, axes = plt.subplots(1, len(cygnus_crops), figsize=(15, 4), dpi=150)
-    for ax, (label, crop) in zip(axes, cygnus_crops.items()):
+    n_panels = len(cygnus_crops)
+    ncols = 3 if n_panels > 4 else n_panels
+    nrows = (n_panels + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 4.2 * nrows), dpi=150)
+    axes_flat = np.atleast_1d(axes).ravel()
+    for ax, (label, crop) in zip(axes_flat, cygnus_crops.items()):
         ax.imshow(apply_stretch(crop, limits=ref_lim, asinh_a=0.12))
         ax.set_title(label, fontsize=10)
+        ax.axis("off")
+    for ax in axes_flat[n_panels:]:
         ax.axis("off")
     fig.suptitle("Step 3 Cygnus Wall (ROI_nebula 512x512) Stacking Ablation", fontsize=12)
     fig.tight_layout()
